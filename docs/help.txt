@@ -19,6 +19,10 @@ sudo docker compose build --no-cache
 sudo docker compose up -d
 
 docker build --no-cache -t tts-door-server .
+
+sudo docker stop tts-server
+sudo docker rm tts-server
+
 docker build -t tts-door-server .
 
 
@@ -28,7 +32,9 @@ sudo docker ps -a --filter "name=docker.io/library/tts-door-server"
 
 
 // *********** Запуск контейнера с поддержкой GPU (--gpus all) *************//
-sudo docker rm -f tts-server
+sudo docker stop tts-server
+sudo docker rm tts-server
+docker build -t tts-door-server .
 sudo docker run -d \
   --name tts-server \
   --gpus all \
