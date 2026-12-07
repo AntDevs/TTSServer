@@ -1,6 +1,7 @@
 import logging
 from fastapi import APIRouter, Request, Response, BackgroundTasks, UploadFile, File, HTTPException
 from typing import Optional
+from fastapi.concurrency import run_in_threadpool
 
 # Импорты разделенных сервисов STT и ESP32
 from app.services.stt import transcribe_audio
@@ -20,7 +21,7 @@ async def listen_file(file: UploadFile = File(...), language: Optional[str] = No
             raise HTTPException(status_code=400, detail="Аудиофайл слишком короткий или пуст")
 
         # Передаем байты напрямую в сервис транскрибации (он сам обрабатывает конвертацию)
-        text = transcribe_audio(contents)
+        text = await run_in_threadpool(transcribe_audio, contents)
         
         logger.info("[EXIT] listen_endpoint | return: success")
         return {"status": "ok", "text": text}
@@ -36,8 +37,9 @@ async def listen_guest(request: Request, background_tasks: BackgroundTasks):
     """Эндпоинт: получает аудио от гостя, останавливает динамик и распознает язык/текст"""
     logger.info("[ENTER] listen_guest | params: request(Request), background_tasks(BackgroundTasks)")
     try:
-        # Мгновенная остановка железа через фоновую задачу (через сервис ESP32)
-        background_tasks.add_task(stop_speaker_hardware)
+        # Мгновенная остановка динамика ДО распознавания: BackgroundTasks выполняются
+        # только после отправки ответа, т.е. динамик замолчал бы лишь после Whisper
+        await run_in_threadpool(stop_speaker_hardware)
 
         # Чтение байтов
         audio_bytes = await request.body()
@@ -47,7 +49,7 @@ async def listen_guest(request: Request, background_tasks: BackgroundTasks):
             return error_response
 
         # Передача байтов в сервис обработки STT
-        recognized_text = transcribe_audio(audio_bytes)
+        recognized_text = await run_in_threadpool(transcribe_audio, audio_bytes)
 
         success_response = {
             "status": "ok", 

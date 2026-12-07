@@ -1,5 +1,14 @@
 import os
+
+# Оффлайн-режим Hugging Face: переменные читаются при импорте transformers/huggingface_hub,
+# поэтому выставляем их ДО любых импортов, которые тянут transformers
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
 import logging
+import threading
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -7,15 +16,41 @@ from fastapi.responses import RedirectResponse
 from app.core.config import config, BASE_DIR
 from app.api.tts_routes import tts_router
 from app.api.stt_routes import stt_router
+from app.api.dialog_routes import dialog_router
+from app.services import llm
 
 
 # Правило 1: Уникальный логгер для модуля
 logger = logging.getLogger("TTS_Main")
 
+
+def _warmup():
+    """Первый вызов Whisper/MMS на GPU занимает 6-9 с (инициализация CUDA ядер), qwen грузится ~1 мин.
+    Прогреваем все заранее, чтобы первый гость не ждал."""
+    try:
+        from app.services.tts import generate_audio_bytes
+        from app.services.stt import transcribe_pcm16
+        generate_audio_bytes("Проверка связи.", "ru")
+        transcribe_pcm16(b"\x00\x00" * 16000)
+        logger.info("Прогрев STT/TTS завершен")
+    except Exception as e:
+        logger.warning(f"Прогрев STT/TTS не удался: {e}")
+    llm.warmup()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info(f"Запуск веб-сервера Uvicorn на {config.HOST}:{config.PORT}...")
+    # Прогрев в фоне: сервер уже отвечает, пока модели разогреваются
+    threading.Thread(target=_warmup, name="warmup", daemon=True).start()
+    yield
+    logger.info("Остановка сервера")
+
+
 logger.info("[ENTER] main.py configuration | params: none")
 try:
     # Инициализация приложения
-    app = FastAPI(title="Offline Intelligence Door TTS Server")
+    app = FastAPI(title="Offline Intelligence Door TTS Server", lifespan=lifespan)
 
     # Разрешаем локальные CORS-запросы
     app.add_middleware(
@@ -26,49 +61,24 @@ try:
         allow_headers=["*"],
     )
 
-    # ---------------------------------------------------------------------------------
-    # Правило 4: СОХРАННОСТЬ КОДА (Возвращаем загрузку моделей в main.py, как вы просили)
-    # ---------------------------------------------------------------------------------
-    logger.info("[ENTER] main.py model_loading | params: initializing original TTS/LLM models")
-    try:
-        device = 0 if torch.cuda.is_available() else -1
-        # (Здесь находятся оригинальные вызовы загрузки ваших TTS моделей)
-        logger.info(f"Используемое устройство для старых моделей: {device}")
-        
-        logger.info("[EXIT] main.py model_loading | return: models initialized successfully")
-    except Exception as e:
-        logger.error(f"[EXIT ERROR] main.py model_loading | error: {e}")
-        # Пробрасываем или глушим ошибку в зависимости от того, как было изначально
-    # ---------------------------------------------------------------------------------
-
     # 1. Монтируем папку frontend для раздачи CSS, JS и панелей
     frontend_path = os.path.join(BASE_DIR, "frontend")
     if os.path.exists(frontend_path):
         app.mount("/frontend", StaticFiles(directory=frontend_path), name="frontend")
         logger.info(f"Монтирование статики из: {frontend_path}")
-        
+
         @app.get("/", include_in_schema=False)
         async def root():
-            logger.info("[ENTER] root | params: none")
-            logger.info("[EXIT] root | return: redirect to /frontend/main.html")
-            return RedirectResponse(url="/frontend/main.html")        
+            return RedirectResponse(url="/frontend/main.html")
     else:
         logger.warning(f"Папка frontend не найдена по пути: {frontend_path}")
 
-    # Подключаем старые роуты (TTS)
+    # TTS (синтез и отправка на динамик двери)
     app.include_router(tts_router)
-    # Подключаем новые роуты (STT - прослушивание гостя)
-    app.include_router(stt_router)    
-
-    # Событие запуска FastAPI — гарантированно выполнится при старте сервера
-    @app.on_event("startup")
-    async def startup_event():
-        logger.info("[ENTER] startup_event | params: none")
-        try:
-            logger.info(f"Запуск веб-сервера Uvicorn на {config.HOST}:{config.PORT}...")
-            logger.info("[EXIT] startup_event | return: startup logic completed")
-        except Exception as e:
-            logger.error(f"[EXIT ERROR] startup_event | error: {e}")
+    # STT (прослушивание гостя)
+    app.include_router(stt_router)
+    # Голосовой диалог: ESP32 -> STT -> LLM -> TTS -> ESP32
+    app.include_router(dialog_router)
 
     logger.info("[EXIT] main.py configuration | return: FastAPI app configured")
 
@@ -78,8 +88,6 @@ except Exception as e:
 
 if __name__ == "__main__":
     import uvicorn
-    # Блок запуска оставлен вне try/except, так как uvicorn.run - это блокирующий вызов
-    
     # Uvicorn требует строковое название модуля для режима reload
     if config.RELOAD:
         uvicorn.run(config.APP_MODULE, host=config.HOST, port=config.PORT, reload=config.RELOAD, log_level=config.LOG_LEVEL_STR.lower())

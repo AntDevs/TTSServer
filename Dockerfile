@@ -30,7 +30,10 @@ COPY . .
 # Открываем порт, на котором работает сервер
 EXPOSE 8000
 
+# Полный оффлайн-режим Hugging Face
 ENV TRANSFORMERS_OFFLINE=1
+ENV HF_HUB_OFFLINE=1
 
-# Запускаем Uvicorn
+# Запускаем Uvicorn. Контейнер запускается с --network host (см. docker-compose.yml),
+# чтобы видеть Ollama на 127.0.0.1:11434
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,6 +1,7 @@
 import os
 import logging
 from fastapi import APIRouter, Request, Response, BackgroundTasks
+from fastapi.concurrency import run_in_threadpool
 from app.services.tts import generate_audio_bytes, resolve_language
 from app.services.esp32 import send_audio_to_esp32
 from app.core.config import BASE_DIR
@@ -36,7 +37,7 @@ async def speak_stream(request: Request):
             return res
 
         lang = resolve_language(speaker)
-        audio_bytes, _ = generate_audio_bytes(text, lang)
+        audio_bytes, _ = await run_in_threadpool(generate_audio_bytes, text, lang)
         res = Response(content=audio_bytes, media_type="audio/wav")
         logger.info(f"[EXIT] speak_stream | return: Response(200, media_type='audio/wav', bytes={len(audio_bytes)})")
         return res
@@ -70,7 +71,7 @@ async def speak_to_door(request: Request, background_tasks: BackgroundTasks):
             return res
 
         lang = resolve_language(speaker)
-        audio_bytes, _ = generate_audio_bytes(text, lang)
+        audio_bytes, _ = await run_in_threadpool(generate_audio_bytes, text, lang)
         
         # Фоновая отправка на дверной динамик через сервис ESP32
         background_tasks.add_task(send_audio_to_esp32, audio_bytes)

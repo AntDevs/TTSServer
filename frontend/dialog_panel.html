@@ -1,0 +1,45 @@
+<div class="grid gap-6 lg:grid-cols-3">
+    <!-- Управление -->
+    <section class="lg:col-span-1 flex flex-col gap-4">
+        <div class="bg-slate-800/60 border border-slate-700 rounded-xl p-4 flex flex-col gap-3">
+            <h2 class="font-semibold"><i class="fa-solid fa-door-open mr-2 text-indigo-400"></i>Голосовой диалог</h2>
+            <p class="text-xs text-slate-400">ESP32 микрофон → Whisper → qwen (Ollama) → MMS TTS → ESP32 динамик</p>
+            <label class="text-xs text-slate-400">Адрес ESP32 (пусто = из config.ini)
+                <input id="dlgEsp32Url" type="text" placeholder="http://192.168.0.50"
+                       class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm font-mono">
+            </label>
+            <div class="flex gap-2">
+                <button id="dlgStartBtn" onclick="dialogStart()" class="flex-1 bg-indigo-600 hover:bg-indigo-500 rounded-lg px-3 py-2 text-sm font-medium">
+                    <i class="fa-solid fa-play mr-1"></i> Начать
+                </button>
+                <button onclick="dialogStop()" class="flex-1 bg-rose-600/80 hover:bg-rose-500 rounded-lg px-3 py-2 text-sm font-medium">
+                    <i class="fa-solid fa-stop mr-1"></i> Стоп
+                </button>
+            </div>
+            <div class="text-sm">Состояние: <span id="dlgState" class="font-mono text-indigo-300">—</span></div>
+            <div id="dlgError" class="text-xs text-rose-400"></div>
+        </div>
+
+        <div class="bg-slate-800/60 border border-slate-700 rounded-xl p-4 flex flex-col gap-2">
+            <h3 class="font-semibold text-sm"><i class="fa-solid fa-stethoscope mr-2 text-emerald-400"></i>Проверка связей</h3>
+            <button onclick="dialogHealth()" class="bg-slate-700 hover:bg-slate-600 rounded-lg px-3 py-1.5 text-sm">Проверить Ollama и ESP32</button>
+            <pre id="dlgHealth" class="text-[11px] text-slate-300 whitespace-pre-wrap break-all"></pre>
+        </div>
+
+        <div class="bg-slate-800/60 border border-slate-700 rounded-xl p-4 flex flex-col gap-2">
+            <h3 class="font-semibold text-sm"><i class="fa-solid fa-keyboard mr-2 text-amber-400"></i>Вопрос текстом (без микрофона)</h3>
+            <textarea id="dlgAskText" rows="2" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">Здравствуйте, я курьер, у меня посылка.</textarea>
+            <label class="text-xs text-slate-400 flex items-center gap-2"><input id="dlgAskPlay" type="checkbox" checked> Проиграть на динамике ESP32</label>
+            <button onclick="dialogAsk()" class="bg-amber-600/80 hover:bg-amber-500 rounded-lg px-3 py-1.5 text-sm">Спросить qwen</button>
+            <div id="dlgAskResult" class="text-xs text-slate-300"></div>
+        </div>
+    </section>
+
+    <!-- Лог диалога -->
+    <section class="lg:col-span-2 bg-slate-800/60 border border-slate-700 rounded-xl p-4 flex flex-col gap-2 min-h-[24rem]">
+        <h2 class="font-semibold"><i class="fa-solid fa-list mr-2 text-indigo-400"></i>Ход диалога</h2>
+        <div id="dlgLog" class="flex flex-col gap-2 overflow-y-auto max-h-[36rem] text-sm">
+            <p class="text-slate-500 text-center py-4">Диалог еще не запускался</p>
+        </div>
+    </section>
+</div>

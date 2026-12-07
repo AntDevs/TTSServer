@@ -1,5 +1,7 @@
 import io
-import os
+import re
+import threading
+import wave
 import torch
 import torchaudio
 import numpy as np
@@ -14,7 +16,7 @@ logger = logging.getLogger("TTS_Service")
 # Исправленный патч: не меняет dtype для индексов токенов (input_ids), оставляя их Long/Int[cite: 17]
 old_batch_encoding_to = BatchEncoding.to
 def patched_batch_encoding_to(self, device=None, *, non_blocking=False, dtype=None, **kwargs):
-    logger.info(f"[ENTER] patched_batch_encoding_to | params: device={device}, dtype={dtype}")
+    logger.debug(f"[ENTER] patched_batch_encoding_to | params: device={device}, dtype={dtype}")
     try:
         if dtype is not None:
             for k, v in self.items():
@@ -28,13 +30,13 @@ def patched_batch_encoding_to(self, device=None, *, non_blocking=False, dtype=No
                             self[k] = v.to(device=device, dtype=dtype, non_blocking=non_blocking)
                         else:
                             self[k] = v.to(dtype=dtype)
-            logger.info(f"[EXIT] patched_batch_encoding_to | return: self (patched safely)")
+            logger.debug(f"[EXIT] patched_batch_encoding_to | return: self (patched safely)")
             return self
         if device is not None:
             res = old_batch_encoding_to(self, device, non_blocking=non_blocking, **kwargs)
-            logger.info(f"[EXIT] patched_batch_encoding_to | return: old_batch_encoding_to result")
+            logger.debug(f"[EXIT] patched_batch_encoding_to | return: old_batch_encoding_to result")
             return res
-        logger.info(f"[EXIT] patched_batch_encoding_to | return: self")
+        logger.debug(f"[EXIT] patched_batch_encoding_to | return: self")
         return self
     except Exception as e:
         logger.error(f"[EXIT ERROR] patched_batch_encoding_to | error: {e}")
@@ -42,9 +44,8 @@ def patched_batch_encoding_to(self, device=None, *, non_blocking=False, dtype=No
 
 BatchEncoding.to = patched_batch_encoding_to
 
-# Запрещаем Hugging Face обращаться к интернету (полный оффлайн-режим)[cite: 17]
-os.environ["TRANSFORMERS_OFFLINE"] = "1"
-os.environ["HF_HUB_OFFLINE"] = "1"
+# Оффлайн-режим Hugging Face включается в app/main.py ДО импорта transformers:
+# здесь, после импорта, переменные окружения уже не действуют
 
 # 1. Проверка доступности и выполнения ядер на видеокарте GTX 1060 (CUDA)[cite: 17]
 if not torch.cuda.is_available():
@@ -96,44 +97,85 @@ def resolve_language(speaker_id: str) -> str:
         logger.error(f"[EXIT ERROR] resolve_language | error: {e}")
         raise e
 
+TARGET_SR = 16000            # ESP32 играет только PCM 16 бит / 16 кГц / моно
+_tts_lock = threading.Lock()  # пайплайны на GPU не потокобезопасны
+_SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
+MAX_CHUNK_CHARS = 200
+
+
+def detect_text_language(text: str, default: str = "ru") -> str:
+    """Язык ответа по алфавиту: иврит / кириллица / латиница"""
+    he = len(re.findall(r"[\u0590-\u05FF]", text))
+    ru = len(re.findall(r"[А-Яа-яЁё]", text))
+    en = len(re.findall(r"[A-Za-z]", text))
+    best = max((he, "he"), (ru, "ru"), (en, "en"))
+    return best[1] if best[0] > 0 else default
+
+
+def split_text(text: str):
+    """Длинный текст режем по предложениям: VITS стабильнее на коротких кусках"""
+    parts, cur = [], ""
+    for sent in _SENTENCE_RE.split(text.strip()):
+        if cur and len(cur) + len(sent) + 1 > MAX_CHUNK_CHARS:
+            parts.append(cur)
+            cur = sent
+        else:
+            cur = f"{cur} {sent}".strip()
+    if cur:
+        parts.append(cur)
+    return parts or [text]
+
+
+def pcm16_to_wav(pcm: bytes, sample_rate: int = TARGET_SR) -> bytes:
+    """WAV с каноническим 44-байтным заголовком (его отрезает прошивка ESP32)"""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+def _synthesize(pipe, text: str, lang: str) -> np.ndarray:
+    output = pipe(text)
+    audio = np.asarray(output["audio"], dtype=np.float32).squeeze()
+    sr = int(output["sampling_rate"])
+    if sr != TARGET_SR and audio.size:
+        audio = torchaudio.functional.resample(torch.from_numpy(audio), sr, TARGET_SR).numpy()
+    return audio
+
+
 def generate_audio_bytes(text: str, lang: str):
-    """Генерирует WAV-файл в памяти с помощью Meta MMS"""
-    logger.info(f"[ENTER] generate_audio_bytes | params: text='{text}', lang='{lang}'")
+    """Генерирует WAV (PCM 16 бит / 16 кГц / моно) в памяти с помощью Meta MMS"""
+    logger.info(f"[ENTER] generate_audio_bytes | params: text_len={len(text)}, lang='{lang}'")
     try:
         pipe = tts_pipes.get(lang)
         if not pipe:
             logger.error(f"Модель для языка '{lang}' не инициализирована.")
             raise ValueError(f"Модель для языка '{lang}' не инициализирована.")
-        
-        # ЛОГИРОВАНИЕ ДЛЯ ОТЛАДКИ[cite: 17]
-        logger.info(f"Генерация | Язык: {lang} | Текст: '{text}'")
 
-        # Генерация через пайплайн Meta MMS[cite: 17]
-        output = pipe(text)
-        audio_data = output["audio"] 
-        sampling_rate = output["sampling_rate"] # Обычно 16000 Гц для MMS[cite: 17]
-        
-        # ПРОВЕРКА НА ТИШИНУ[cite: 17]
+        logger.debug(f"Генерация | Язык: {lang} | Текст: '{text}'")
+        pause = np.zeros(int(TARGET_SR * 0.15), dtype=np.float32)
+        pieces = []
+        with _tts_lock:
+            for part in split_text(text):
+                audio = _synthesize(pipe, part, lang)
+                if audio.size:
+                    pieces += [audio, pause]
+        audio_data = np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)
+
+        # ПРОВЕРКА НА ТИШИНУ
         if audio_data.size == 0 or np.all(audio_data == 0):
             logger.warning(f"Модель {lang} сгенерировала тишину. Возможно, текст содержит недопустимые для языка символы.")
             raise ValueError(f"Модель {lang} сгенерировала тишину. Возможно, текст содержит недопустимые для языка символы.")
 
-        # Нормализация и перевод в 16-bit PCM WAV[cite: 17]
-        audio_int16 = np.clip(audio_data.squeeze() * 32767.0, -32768.0, 32767.0).astype(np.int16)
-        
-        buffer = io.BytesIO()
-        torchaudio.save(
-            buffer, 
-            torch.tensor(audio_int16).unsqueeze(0), 
-            sampling_rate, 
-            format="wav"
-        )
-        buffer.seek(0)
-        logger.debug(f"Аудио успешно сгенерировано. Размер: {len(buffer.getvalue())} байт")
-        
-        result_bytes = buffer.read()
-        logger.info(f"[EXIT] generate_audio_bytes | return: (audio_bytes len={len(result_bytes)}, sampling_rate={sampling_rate})")
-        return result_bytes, sampling_rate
+        # Нормализация и перевод в 16-bit PCM WAV
+        audio_int16 = np.clip(audio_data * 32767.0, -32768.0, 32767.0).astype(np.int16)
+        result_bytes = pcm16_to_wav(audio_int16.tobytes(), TARGET_SR)
+        logger.info(f"[EXIT] generate_audio_bytes | return: (audio_bytes len={len(result_bytes)}, "
+                    f"duration={audio_int16.size / TARGET_SR:.1f} s, sampling_rate={TARGET_SR})")
+        return result_bytes, TARGET_SR
     except Exception as e:
         logger.error(f"[EXIT ERROR] generate_audio_bytes | error: {e}")
         raise e

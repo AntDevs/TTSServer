@@ -1,0 +1,23 @@
+# Запуск: sudo docker compose up -d --build
+services:
+  tts-server:
+    build: .
+    image: tts-door-server
+    container_name: tts-server
+    restart: unless-stopped
+    # Сеть хоста: контейнер видит Ollama на 127.0.0.1:11434 и ESP32 в локальной сети,
+    # а ESP32 обращается к серверу по IP этой машины, порт 8000
+    network_mode: host
+    volumes:
+      # Конфиг снаружи: адрес ESP32, промпт, пороги VAD меняются без пересборки (нужен рестарт)
+      - ./config.ini:/app/config.ini:ro
+    # environment:
+    #   ESP32_URL: http://192.168.0.50
+    #   OLLAMA_URL: http://localhost:11434
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

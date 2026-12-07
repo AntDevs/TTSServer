@@ -31,7 +31,8 @@ function openTab(tabName) {
     }
 
     const panelContainer = document.getElementById('panel-content');
-    const fileName = tabName === 'tts' ? 'tts_panel.html' : 'stt_panel.html';
+    const fileName = { tts: 'tts_panel.html', stt: 'stt_panel.html', dialog: 'dialog_panel.html' }[tabName] || 'tts_panel.html';
+    if (typeof stopDialogPolling === 'function') stopDialogPolling();
     
     fetch(fileName)
         .then(response => {
@@ -41,6 +42,7 @@ function openTab(tabName) {
         .then(html => {
             panelContainer.innerHTML = html;
             if (tabName === 'tts') initTTS();
+            if (tabName === 'dialog') initDialog();
             console.log(`[EXIT] openTab | return: loaded ${fileName}`);
         })
         .catch(error => {

@@ -8,7 +8,8 @@
     <!-- Подключение разделенных скриптов -->
     <script src="main.js"></script>
     <script src="tts.js"></script>
-    <script src="stt.js"></script>    
+    <script src="stt.js"></script>
+    <script src="dialog.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="style.css">
 </head>
@@ -43,6 +44,9 @@
         <button onclick="openTab('stt')" id="tab-btn-stt" class="tab-button px-5 py-2.5 text-sm font-medium rounded-t-xl border border-transparent border-b-0 text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 transition-all">
             <i class="fa-solid fa-ear-listen mr-2"></i> STT (Распознавание)
         </button>
+        <button onclick="openTab('dialog')" id="tab-btn-dialog" class="tab-button px-5 py-2.5 text-sm font-medium rounded-t-xl border border-transparent border-b-0 text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 transition-all">
+            <i class="fa-solid fa-comments mr-2"></i> Диалог (ESP32 + LLM)
+        </button>
     </div>
 
     <!-- Dynamic Content Container -->
@@ -53,6 +57,5 @@
     <!-- Global Audio Element for API responses -->
     <audio id="audioPlayer" class="hidden"></audio>
 
-    <script src="script.js"></script>
 </body>
 </html>
