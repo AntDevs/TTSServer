@@ -33,20 +33,31 @@ _HALLUCINATIONS = (
 SUPPORTED_LANGS = ("ru", "en", "he")
 
 
-def is_hallucination(text: str, lang: Optional[str] = None) -> bool:
-    """Шум, принятый Whisper за речь: пусто, чужой язык, повтор одного символа, типовые фразы"""
-    t = (text or "").strip().lower()
+def is_garbage(text: str) -> bool:
+    """Шум, принятый Whisper за речь, независимо от языка: пусто, повтор одного символа ("ლლლლ"),
+    подписи к звукам как в субтитрах ("УДАР", "СПОКОЙНАЯ МУЗЫКА", "[музыка]"), типовые фразы"""
+    raw = (text or "").strip()
+    t = raw.lower()
     letters = re.sub(r"[\W\d_]+", "", t)
     if len(letters) < 2:
         return True
-    # На шуме Whisper "узнает" случайные языки (nynorsk, georgian...) и выдает "ლლლლ"
-    if lang and lang not in SUPPORTED_LANGS:
-        return True
     if max(letters.count(c) for c in set(letters)) > 0.5 * len(letters) and len(letters) > 6:
+        return True
+    raw_letters = re.sub(r"[\W\d_]+", "", raw)
+    if len(raw_letters) >= 3 and raw_letters.isupper():
+        return True
+    if re.fullmatch(r"[\[(*].*[\])*]\W*", raw):
         return True
     if t.strip(" .!?") in ("you", "bye", "ok"):
         return True
     return any(h in t for h in _HALLUCINATIONS)
+
+
+def is_hallucination(text: str, lang: Optional[str] = None) -> bool:
+    """is_garbage или чужой язык: на шуме Whisper "узнает" случайные языки (nynorsk, georgian...)"""
+    if lang and lang not in SUPPORTED_LANGS:
+        return True
+    return is_garbage(text)
 
 
 def init_stt_model():
@@ -75,8 +86,10 @@ except Exception as e:
     stt_pipe = None
 
 
-def _gen_kwargs(task: Optional[str]) -> Dict[str, Any]:
+def _gen_kwargs(task: Optional[str], language: Optional[str] = None) -> Dict[str, Any]:
     gen_kwargs = config.STT_GENERATE_KWARGS.copy()
+    if language:
+        gen_kwargs["language"] = language
     if task:
         gen_kwargs["task"] = task
     elif "task" not in gen_kwargs:
@@ -86,11 +99,12 @@ def _gen_kwargs(task: Optional[str]) -> Dict[str, Any]:
     return gen_kwargs
 
 
-def _run_whisper(audio_np: np.ndarray, sample_rate: int, task: Optional[str]) -> Dict[str, Any]:
+def _run_whisper(audio_np: np.ndarray, sample_rate: int, task: Optional[str],
+                 language: Optional[str] = None) -> Dict[str, Any]:
     """Общий шаг распознавания: float32 моно -> {text, language, task_used}"""
     if not stt_pipe:
         raise RuntimeError("STT Pipeline was not initialized properly.")
-    gen_kwargs = _gen_kwargs(task)
+    gen_kwargs = _gen_kwargs(task, language)
     with _stt_lock:
         result = stt_pipe(
             {"raw": audio_np.astype(np.float32), "sampling_rate": sample_rate},
@@ -105,7 +119,7 @@ def _run_whisper(audio_np: np.ndarray, sample_rate: int, task: Optional[str]) ->
         raw_language = result["chunks"][0].get("language", "auto")
     if not raw_language:
         raw_language = "auto"
-    detected_lang = LANG_MAP.get(str(raw_language).lower(), raw_language)
+    detected_lang = language or LANG_MAP.get(str(raw_language).lower(), raw_language)
 
     # Гость договорил, снимаем флаг отмены через глобальную переменную в ESP32-модуле
     if hasattr(esp32, 'is_speaking_cancelled'):
@@ -118,15 +132,17 @@ def _run_whisper(audio_np: np.ndarray, sample_rate: int, task: Optional[str]) ->
     }
 
 
-def transcribe_pcm16(pcm: bytes, sample_rate: int = 16000, task: Optional[str] = None) -> Dict[str, Any]:
-    """Распознавание сырого PCM 16 бит / моно (поток микрофона ESP32) без временных файлов"""
-    logger.info(f"[ENTER] transcribe_pcm16 | bytes={len(pcm)}, sr={sample_rate}")
+def transcribe_pcm16(pcm: bytes, sample_rate: int = 16000, task: Optional[str] = None,
+                     language: Optional[str] = None) -> Dict[str, Any]:
+    """Распознавание сырого PCM 16 бит / моно (поток микрофона ESP32) без временных файлов.
+    language - принудительный язык (ru/en/he), иначе Whisper определяет его сам"""
+    logger.info(f"[ENTER] transcribe_pcm16 | bytes={len(pcm)}, sr={sample_rate}, language={language}")
     audio_np = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
     # Тихий микрофон (малое усиление ESP32): поднимаем пик до ~0.9, Whisper устойчивее на нормальном уровне
     peak = float(np.abs(audio_np).max()) if audio_np.size else 0.0
     if 0 < peak < 0.5:
         audio_np = audio_np * (0.9 / peak)
-    response_data = _run_whisper(audio_np, sample_rate, task)
+    response_data = _run_whisper(audio_np, sample_rate, task, language)
     logger.info(f"[EXIT] transcribe_pcm16 | return: {response_data}")
     return response_data
 

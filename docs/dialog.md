@@ -34,12 +34,20 @@ docker logs -f tts-server        # ждать строки "LLM warmup ... HTTP 
 Новое в прошивке:
 - `GET /mic/start?...&save=0` — запись не копируется в `mic.wav` (меньше задержка и износ флеша).
   Без перепрошивки сервер тоже работает: старая прошивка игнорирует `save=0`, а на ответ 409 «занято» сервер повторяет запрос.
-- Запуск диалога по радару: адрес сервера хранится в NVS.
+- ESP32 ведет голосовой диалог сама, серверы — сервисы:
+  1. радар видит человека → ESP32 отправляет текст приветствия в `/device/tts` и играет WAV;
+  2. микрофон → поток в `/device/stt`, сервер находит конец фразы (VAD) и возвращает текст;
+     если гость молчит 10 с, диалог засыпает на минуту, потом (если человек у двери) начинается сначала;
+  3. ESP32 собирает запрос к LLM: системный промпт, история за последние 10 минут, лимит токенов;
+     запрос уходит в Ollama `/api/chat` (по умолчанию через прокси сервера `/device/llm`);
+  4. ответ → `/device/tts` (сервер убирает markdown, эмодзи и недосказанное предложение) → динамик.
+
+  Все настройки хранятся в NVS ESP32 и меняются в панели ESP32 (карточка «Голосовой диалог»):
   ```
-  http://<IP_ESP32>/dialog/url?val=http://<IP_сервера>:8000/dialog/start?from_device=1
-  http://<IP_ESP32>/dialog/url?val=          ← выключить
+  GET  http://<IP_ESP32>/dialog/config                          ← прочитать
+  POST http://<IP_ESP32>/dialog/config  server=http://<IP_сервера>:8000&max_tokens=80&...
+  GET  http://<IP_ESP32>/dialog/start | /dialog/stop | /dialog/status
   ```
-  Текущее значение видно в `GET /api/status` → `dialog.url`, там же `radar.presence`.
 
 Плата: XIAO_ESP32S3, **PSRAM: OPI PSRAM** (нужна для буфера трансляции).
 
@@ -52,6 +60,9 @@ docker logs -f tts-server        # ждать строки "LLM warmup ... HTTP 
 | GET | `/dialog/status` | Состояние и лог реплик с таймингами и уровнями микрофона |
 | POST | `/dialog/ask` | Без микрофона: `{"text": "...", "play": true}` → qwen → TTS → динамик |
 | GET | `/dialog/health` | Доступны ли Ollama и ESP32 |
+| POST | `/device/stt?no_speech_sec=10&max_sec=15` | Для ESP32: поток PCM 16 кГц (chunked) → `{"text","lang","reason",...}`, ответ сразу после конца фразы |
+| POST | `/device/llm` | Для ESP32: прозрачный прокси к Ollama `/api/chat` (Ollama слушает только 127.0.0.1) |
+| POST | `/device/tts` | Для ESP32: `{"text","lang","truncated"}` → WAV 16 кГц моно, текст очищается для озвучки |
 
 Все это есть во вкладке **«Диалог (ESP32 + LLM)»** панели `http://<IP_сервера>:8000/`.
 

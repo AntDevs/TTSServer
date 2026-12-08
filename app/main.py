@@ -17,6 +17,7 @@ from app.core.config import config, BASE_DIR
 from app.api.tts_routes import tts_router
 from app.api.stt_routes import stt_router
 from app.api.dialog_routes import dialog_router
+from app.api.device_routes import device_router
 from app.services import llm
 
 
@@ -79,6 +80,8 @@ try:
     app.include_router(stt_router)
     # Голосовой диалог: ESP32 -> STT -> LLM -> TTS -> ESP32
     app.include_router(dialog_router)
+    # ESP32 - центр диалога: поток микрофона -> текст, прокси LLM, текст -> WAV
+    app.include_router(device_router)
 
     logger.info("[EXIT] main.py configuration | return: FastAPI app configured")
 
